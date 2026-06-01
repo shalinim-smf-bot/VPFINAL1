@@ -1,17 +1,27 @@
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .proxy import proxy_to_frontend
-from .pdf_jobs import create_vendor_pdf_job, get_vendor_pdf_job, serialize_job as serialize_pdf_job
+from .pdf_jobs import create_vendor_pdf_job, get_vendor_pdf_job, serialize_job as serialize_pdf_job, run_vendor_pdf_job_sync
+import base64
+import os
 from .ai_service import parse_rfp_with_ai, proposal_chat_ai
 from .rfp_parse_jobs import create_rfp_parse_job, get_rfp_parse_job, serialize_rfp_parse_job
 from .proposal_parse_jobs import create_proposal_parse_job, get_proposal_parse_job, serialize_proposal_parse_job
 from .settings import settings
 from .ai_service import rephrase_and_parse_proposal
+from fastapi.responses import Response
 
 
 app = FastAPI(title="ProcureNet Backend - Vendor PDF Generator", version="0.1.0")
+
+# Serve generated PDFs and other outputs from backend/output at /output
+output_dir = Path(__file__).resolve().parent.parent / "output"
+output_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/output", StaticFiles(directory=str(output_dir)), name="output")
 
 app.add_middleware(
     CORSMiddleware,
@@ -192,7 +202,7 @@ class VendorPdfRequest(BaseModel):
 
 
 @app.post("/api/vendor/pdf/generate/background")
-async def start_vendor_pdf_background_job(body: VendorPdfRequest):
+async def start_vendor_pdf_background_job(body: VendorPdfRequest, background_tasks: BackgroundTasks):
     """
     Queue a vendor PDF generation job.
     
@@ -201,9 +211,16 @@ async def start_vendor_pdf_background_job(body: VendorPdfRequest):
     try:
         if not body.vendorResponse:
             return {"error": "vendorResponse is required"}, 400
-        
+
+        if body.options and isinstance(body.options, dict):
+            template = body.options.get("template")
+            if isinstance(template, str) and template.strip():
+                body.vendorResponse["template"] = template.strip()
+
         job = create_vendor_pdf_job(body.vendorResponse)
         print(f"[PDF] Created job {job.job_id}")
+        # Schedule background task using FastAPI's BackgroundTasks
+        background_tasks.add_task(run_vendor_pdf_job_sync, job.job_id, body.vendorResponse)
         return {"job_id": job.job_id, "status": "queued"}
     except Exception as e:
         print(f"[PDF] Error creating job: {e}")
@@ -211,20 +228,70 @@ async def start_vendor_pdf_background_job(body: VendorPdfRequest):
 
 
 @app.get("/api/vendor/pdf/generate/jobs/{job_id}")
-async def get_vendor_pdf_background_job(job_id: str):
+async def get_vendor_pdf_background_job(job_id: str, request: Request):
     """
     Get PDF generation job status and result.
-    
+
     Returns job state including pdf_base64 when completed.
     """
     try:
         job = get_vendor_pdf_job(job_id)
         if not job:
             return {"error": "Job not found"}, 404
+
+        # Ensure output file exists. If job has pdf_base64 but no file, write it so /output can serve it.
+        output_dir = Path(__file__).resolve().parent.parent / "output"
+        output_path = output_dir / f"job_{job_id}.pdf"
+        if job.pdf_base64 and not output_path.exists():
+            try:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                with open(output_path, "wb") as f:
+                    f.write(base64.b64decode(job.pdf_base64))
+            except Exception as e:
+                print(f"[PDF] Failed to write output file for job {job_id}: {e}")
+
+        # Add or update download URL to result so it matches the current backend host.
+        download_url = str(request.url_for("download_vendor_pdf", job_id=job_id))
+        if job.result is None:
+            job.result = {}
+        job.result["download_url"] = download_url
+        job.result.setdefault("output_path", str(output_path))
+
         return {"job": serialize_pdf_job(job)}
     except Exception as e:
         print(f"[PDF] Error fetching job {job_id}: {e}")
         return {"error": str(e)}, 500
+
+
+# NOTE: API proxy is mounted after internal API routes so internal endpoints
+# like `/api/vendor/pdf/download/{job_id}` are handled locally first.
+
+
+@app.get("/api/vendor/pdf/download/{job_id}")
+async def download_vendor_pdf(job_id: str):
+    """Return generated PDF bytes for `job_id` for preview/download."""
+    try:
+        job = get_vendor_pdf_job(job_id)
+        if not job:
+            return Response(status_code=404, content="Job not found")
+
+        # Prefer stored base64
+        if job.pdf_base64:
+            pdf_bytes = base64.b64decode(job.pdf_base64)
+        else:
+            # Fallback to reading file from backend/output
+            output_path = Path(__file__).resolve().parent.parent / "output" / f"job_{job_id}.pdf"
+            if not output_path.exists():
+                return Response(status_code=404, content="PDF not found")
+            with open(output_path, "rb") as f:
+                pdf_bytes = f.read()
+
+        headers = {"Content-Disposition": f"inline; filename=job_{job_id}.pdf"}
+        return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+    except Exception as e:
+        print(f"[PDF] Download error for {job_id}: {e}")
+        return Response(status_code=500, content=str(e))
+    
 
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

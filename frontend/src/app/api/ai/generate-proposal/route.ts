@@ -11,11 +11,57 @@ import {
   type ProposalSectionsLike,
 } from "@/lib/appApi";
 import { parseUploadedProposalWithAi } from "@/lib/proposalUploadParser";
+import { openRouterChat, AGENT_MODEL } from "@/lib/openrouter";
 
 export const runtime = "nodejs";
 
 function emptySections(): ProposalSectionsLike {
   return Object.fromEntries(PROPOSAL_SECTION_KEYS.map((key) => [key, ""])) as ProposalSectionsLike;
+}
+
+async function aiExpandSection(
+  sectionKey: ProposalSectionKey,
+  userContent: string,
+  rfpContext: string,
+  vendorName: string,
+  contractTitle: string
+): Promise<string> {
+  if (!userContent.trim()) {
+    return sectionTemplate(sectionKey, rfpContext, vendorName, contractTitle);
+  }
+
+  try {
+    const sectionLabel = sectionKey.replace(/_/g, " ");
+    const contextSnippet = splitParagraphs(rfpContext)[0] || rfpContext.slice(0, 200) || "the RFP requirements";
+
+    const messages: any[] = [
+      {
+        role: "system",
+        content: `You are an expert proposal writer. Your task is to expand and enhance proposal section content while preserving the user's original message and intent. Add supporting details, relevant context, and compelling language that reinforce their core point.`,
+      },
+      {
+        role: "system",
+        content: `RFP Context: ${contextSnippet}. You are writing for ${vendorName} in response to ${contractTitle}.`,
+      },
+      {
+        role: "user",
+        content: `Expand this proposal section "${sectionLabel}" for "${contractTitle}". The user provided this foundation:\n\n"${userContent}"\n\nEnhance it by:\n1. Keeping the user's core message as the foundation\n2. Adding 2-3 sentences of supporting details that reinforce their point\n3. Including relevant context from the RFP\n4. Using professional, compelling language\n\nRespond with only the expanded section text, no metadata or commentary.`,
+      },
+    ];
+
+    const expanded = await openRouterChat({
+      model: AGENT_MODEL.DOCUMENT_ANALYSIS,
+      messages,
+      temperature: 0.6,
+      max_tokens: 1024,
+    });
+
+    return expanded.trim() || userContent;
+  } catch (err) {
+    console.error(`[expand-section] AI expansion failed for ${sectionKey}:`, err);
+    // Fallback to user content if AI fails
+    return userContent;
+  }
 }
 
 function detailedExpansion(sectionKey: ProposalSectionKey, current: string, rfpContext: string, vendorName: string, contractTitle: string) {
@@ -38,26 +84,89 @@ Review note:
 Use precise language, avoid inventing facts, and preserve the evidence, timeline, commercial terms, and deliverable structure from the uploaded document.`;
 }
 
-function fullProposal(chatHistory: unknown, rfpContext: string, vendorName: string, contractTitle: string) {
+function extractUserSectionAnswers(chatHistory: unknown) {
+  const answers: Partial<Record<ProposalSectionKey, string>> = {};
+  if (!Array.isArray(chatHistory)) return answers;
+
+  const userMessages = chatHistory
+    .filter((item) => typeof item === "object" && item !== null && (item as any).role === "user")
+    .map((item) => sanitizeText(String((item as any).content || "")))
+    .filter(Boolean);
+
+  for (let index = 0; index < userMessages.length && index < PROPOSAL_SECTION_KEYS.length; index += 1) {
+    answers[PROPOSAL_SECTION_KEYS[index]] = userMessages[index];
+  }
+
+  return answers;
+}
+
+async function fullProposal(chatHistory: unknown, rfpContext: string, vendorName: string, contractTitle: string) {
   const context = sanitizeText(rfpContext);
   const lead = splitParagraphs(context)[0] || context.slice(0, 240) || "This proposal responds to the stated requirements and delivery expectations.";
   const sections = buildProposalSections(context || lead, vendorName || "Vendor", contractTitle || "Proposal");
 
-  sections.vendor_information = sectionTemplate("vendor_information", lead, vendorName, contractTitle);
-  sections.company_profile = sectionTemplate("company_profile", lead, vendorName, contractTitle);
-  sections.project_understanding = `Our understanding of ${contractTitle || "the project"} is based on the RFP requirements, timeline, and priorities raised in the conversation. ${lead}`;
-  sections.proposed_solution = `We recommend a practical, phased solution for ${contractTitle || "the project"} that stays focused on delivery, clarity, and measurable outcomes.`;
-  sections.deliverables = sectionTemplate("deliverables", lead, vendorName, contractTitle);
-  sections.project_timeline = `Proposed timeline: ${buildTimelineFromText(context) || "to be finalized during implementation planning"}.`;
-  sections.cost_proposal = `Cost proposal: ${buildPriceFromText(context) || "to be finalized based on scope confirmation"}.`;
-  sections.team_details = sectionTemplate("team_details", lead, vendorName, contractTitle);
-  sections.past_experience = sectionTemplate("past_experience", lead, vendorName, contractTitle);
-  sections.risk_management = sectionTemplate("risk_management", lead, vendorName, contractTitle);
-  sections.support_maintenance = sectionTemplate("support_maintenance", lead, vendorName, contractTitle);
-  sections.graphs_visualizations = sectionTemplate("graphs_visualizations", lead, vendorName, contractTitle);
-  sections.terms_conditions = sectionTemplate("terms_conditions", lead, vendorName, contractTitle);
-  sections.document_uploads = sectionTemplate("document_uploads", lead, vendorName, contractTitle);
-  sections.final_declaration = sectionTemplate("final_declaration", lead, vendorName, contractTitle);
+  const userSectionAnswers = extractUserSectionAnswers(chatHistory);
+
+  // Expand user-provided sections with AI, use templates for missing ones
+  sections.vendor_information = userSectionAnswers.vendor_information
+    ? await aiExpandSection("vendor_information", userSectionAnswers.vendor_information, context, vendorName, contractTitle)
+    : sectionTemplate("vendor_information", lead, vendorName, contractTitle);
+
+  sections.company_profile = userSectionAnswers.company_profile
+    ? await aiExpandSection("company_profile", userSectionAnswers.company_profile, context, vendorName, contractTitle)
+    : sectionTemplate("company_profile", lead, vendorName, contractTitle);
+
+  sections.project_understanding = userSectionAnswers.project_understanding
+    ? await aiExpandSection("project_understanding", userSectionAnswers.project_understanding, context, vendorName, contractTitle)
+    : `Our understanding of ${contractTitle || "the project"} is based on the RFP requirements, timeline, and priorities raised in the conversation. ${lead}`;
+
+  sections.proposed_solution = userSectionAnswers.proposed_solution
+    ? await aiExpandSection("proposed_solution", userSectionAnswers.proposed_solution, context, vendorName, contractTitle)
+    : `We recommend a practical, phased solution for ${contractTitle || "the project"} that stays focused on delivery, clarity, and measurable outcomes.`;
+
+  sections.deliverables = userSectionAnswers.deliverables
+    ? await aiExpandSection("deliverables", userSectionAnswers.deliverables, context, vendorName, contractTitle)
+    : sectionTemplate("deliverables", lead, vendorName, contractTitle);
+
+  sections.project_timeline = userSectionAnswers.project_timeline
+    ? await aiExpandSection("project_timeline", userSectionAnswers.project_timeline, context, vendorName, contractTitle)
+    : `Proposed timeline: ${buildTimelineFromText(context) || "to be finalized during implementation planning"}.`;
+
+  sections.cost_proposal = userSectionAnswers.cost_proposal
+    ? await aiExpandSection("cost_proposal", userSectionAnswers.cost_proposal, context, vendorName, contractTitle)
+    : `Cost proposal: ${buildPriceFromText(context) || "to be finalized based on scope confirmation"}.`;
+
+  sections.team_details = userSectionAnswers.team_details
+    ? await aiExpandSection("team_details", userSectionAnswers.team_details, context, vendorName, contractTitle)
+    : sectionTemplate("team_details", lead, vendorName, contractTitle);
+
+  sections.past_experience = userSectionAnswers.past_experience
+    ? await aiExpandSection("past_experience", userSectionAnswers.past_experience, context, vendorName, contractTitle)
+    : sectionTemplate("past_experience", lead, vendorName, contractTitle);
+
+  sections.risk_management = userSectionAnswers.risk_management
+    ? await aiExpandSection("risk_management", userSectionAnswers.risk_management, context, vendorName, contractTitle)
+    : sectionTemplate("risk_management", lead, vendorName, contractTitle);
+
+  sections.support_maintenance = userSectionAnswers.support_maintenance
+    ? await aiExpandSection("support_maintenance", userSectionAnswers.support_maintenance, context, vendorName, contractTitle)
+    : sectionTemplate("support_maintenance", lead, vendorName, contractTitle);
+
+  sections.graphs_visualizations = userSectionAnswers.graphs_visualizations
+    ? await aiExpandSection("graphs_visualizations", userSectionAnswers.graphs_visualizations, context, vendorName, contractTitle)
+    : sectionTemplate("graphs_visualizations", lead, vendorName, contractTitle);
+
+  sections.terms_conditions = userSectionAnswers.terms_conditions
+    ? await aiExpandSection("terms_conditions", userSectionAnswers.terms_conditions, context, vendorName, contractTitle)
+    : sectionTemplate("terms_conditions", lead, vendorName, contractTitle);
+
+  sections.document_uploads = userSectionAnswers.document_uploads
+    ? await aiExpandSection("document_uploads", userSectionAnswers.document_uploads, context, vendorName, contractTitle)
+    : sectionTemplate("document_uploads", lead, vendorName, contractTitle);
+
+  sections.final_declaration = userSectionAnswers.final_declaration
+    ? await aiExpandSection("final_declaration", userSectionAnswers.final_declaration, context, vendorName, contractTitle)
+    : sectionTemplate("final_declaration", lead, vendorName, contractTitle);
 
   return {
     sections,
@@ -125,7 +234,8 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ proposal: fullProposal(body?.chat_history, rfpContext, vendorName, contractTitle) });
+    const proposal = await fullProposal(body?.chat_history, rfpContext, vendorName, contractTitle);
+    return NextResponse.json({ proposal });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: 500 });

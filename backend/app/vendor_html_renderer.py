@@ -2,6 +2,56 @@ from datetime import datetime
 from html import escape
 from typing import Any, Dict, Iterable
 
+TEMPLATE_THEMES: dict[str, dict[str, str]] = {
+    "executive": {
+        "primary": "#2563eb",
+        "secondary": "#4f46e5",
+        "accent": "#7c3aed",
+        "background": "#f8fbff",
+        "section_bg": "#ffffff",
+        "border": "#cbd5e1",
+        "text": "#0f172a",
+        "muted": "#475569",
+    },
+    "modern": {
+        "primary": "#06b6d4",
+        "secondary": "#8b5cf6",
+        "accent": "#ec4899",
+        "background": "#f0fdfe",
+        "section_bg": "#ffffff",
+        "border": "#a7f3d0",
+        "text": "#0f172a",
+        "muted": "#475569",
+    },
+    "classic": {
+        "primary": "#7c2d12",
+        "secondary": "#92400e",
+        "accent": "#f59e0b",
+        "background": "#fcfaf8",
+        "section_bg": "#ffffff",
+        "border": "#d6d3d1",
+        "text": "#1c1917",
+        "muted": "#6b5a4d",
+    },
+    "minimal": {
+        "primary": "#27272a",
+        "secondary": "#4b5563",
+        "accent": "#6366f1",
+        "background": "#fafafa",
+        "section_bg": "#ffffff",
+        "border": "#e4e4e7",
+        "text": "#18181b",
+        "muted": "#71717a",
+    },
+}
+
+TEMPLATE_ALIAS: dict[str, str] = {
+    "software": "executive",
+    "manufacturing": "modern",
+    "consulting": "classic",
+    "government": "minimal",
+}
+
 
 def _section_list(value: Any) -> list[str]:
     if isinstance(value, list):
@@ -63,29 +113,42 @@ def _render_analysis_html(vendor_response: Dict[str, Any], timestamp: str) -> st
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Vendor Proposal</title>
         <style>
+            @page {{ size: A4; margin: 18mm; }}
             * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: #1f2937; line-height: 1.6; background: #fff; padding: 40px; }}
-            @media print {{ body {{ padding: 20px; }} }}
-            .header {{ border-bottom: 3px solid #3b82f6; padding-bottom: 16px; margin-bottom: 32px; }}
-            h1 {{ font-size: 28px; font-weight: bold; color: #1f2937; margin-bottom: 8px; }}
-            .timestamp {{ font-size: 12px; color: #6b7280; }}
-            h2 {{ font-size: 18px; font-weight: 600; color: #1f2937; margin-top: 28px; margin-bottom: 12px; border-left: 4px solid #3b82f6; padding-left: 12px; }}
-            p {{ margin-bottom: 12px; font-size: 14px; }}
-            table {{ width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }}
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: #1f2937; line-height: 1.75; background: #fff; padding: 24px; }}
+            @media print {{ body {{ padding: 12mm; }} }}
+
+            /* Header and typography */
+            .header {{ border-bottom: 3px solid #3b82f6; padding-bottom: 14px; margin-bottom: 26px; }}
+            h1 {{ font-size: 30px; font-weight: 800; color: #1f2937; margin-bottom: 10px; }}
+            .timestamp {{ font-size: 12px; color: #6b7280; margin-bottom: 12px; display: block; }}
+            h2 {{ font-size: 20px; font-weight: 700; color: #1f2937; margin-top: 22px; margin-bottom: 12px; border-left: 4px solid #3b82f6; padding-left: 10px; }}
+            p {{ margin-bottom: 14px; font-size: 15px; }}
+
+            /* Tables: ensure headers repeat and avoid breaking rows */
+            table {{ width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 14px; }}
+            thead {{ display: table-header-group; }}
+            tbody {{ display: table-row-group; }}
             th, td {{ padding: 12px; text-align: left; border-bottom: 1px solid #e5e7eb; }}
             th {{ background-color: #f3f4f6; font-weight: 600; color: #1f2937; }}
             tr:nth-child(even) {{ background-color: #f9fafb; }}
-            ul, ol {{ margin-left: 24px; margin-bottom: 12px; font-size: 14px; }}
-            li {{ margin-bottom: 6px; }}
-            .section {{ page-break-inside: avoid; margin-bottom: 24px; }}
+            table {{ page-break-inside: avoid; }}
+
+            ul, ol {{ margin-left: 24px; margin-bottom: 14px; font-size: 15px; }}
+            li {{ margin-bottom: 8px; }}
+
+            /* Sections: avoid forcing large min-heights that break layout */
+            .section {{ page-break-inside: avoid; margin-bottom: 18px; }}
+            .pdf-container {{ border: 1px solid #cbd5e1; border-radius: 16px; padding: 24px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.05); }}
         </style>
     </head>
     <body>
-        <div class="header">
-            <h1>Vendor Proposal</h1>
-            <div class="timestamp">Generated: {timestamp}</div>
-        </div>
-        {errors_html}
+        <div class="pdf-container">
+            <div class="header">
+                <h1>Vendor Proposal</h1>
+                <div class="timestamp">Generated: {timestamp}</div>
+            </div>
+            {errors_html}
         <div class="section"><h2>Executive Summary</h2><p>{executive_summary}</p></div>
         <div class="section">
             <h2>Requirement Mapping</h2>
@@ -98,9 +161,19 @@ def _render_analysis_html(vendor_response: Dict[str, Any], timestamp: str) -> st
         <div class="section"><h2>Value Justification</h2><p>{value_justification}</p></div>
         <div class="section"><h2>Timeline</h2><p>{timeline}</p></div>
         <div class="section"><h2>Risk Mitigation</h2><ul>{risk_items}</ul></div>
+        </div>
     </body>
     </html>
     """
+
+
+def _normalize_template(template_value: Any) -> str:
+    if not isinstance(template_value, str):
+        return "executive"
+    normalized = template_value.strip().lower()
+    if normalized in TEMPLATE_THEMES:
+        return normalized
+    return TEMPLATE_ALIAS.get(normalized, "executive")
 
 
 def _render_proposal_html(vendor_response: Dict[str, Any], timestamp: str) -> str:
@@ -111,6 +184,8 @@ def _render_proposal_html(vendor_response: Dict[str, Any], timestamp: str) -> st
     total_price = str(vendor_response.get("totalPrice") or vendor_response.get("total_price") or "TBD")
     timeline = str(vendor_response.get("timeline") or vendor_response.get("timeline_summary") or "TBD")
     executive_summary = escape(str(vendor_response.get("executiveSummary") or vendor_response.get("executive_summary") or ""))
+    template_name = _normalize_template(vendor_response.get("template") or vendor_response.get("selected_template") or vendor_response.get("selectedTemplate"))
+    theme = TEMPLATE_THEMES.get(template_name, TEMPLATE_THEMES["executive"])
     section_labels = {
         "vendor_information": "Vendor Information",
         "company_profile": "Company Profile",
@@ -156,32 +231,40 @@ def _render_proposal_html(vendor_response: Dict[str, Any], timestamp: str) -> st
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>{escape(proposal_title)}</title>
         <style>
+            @page {{ size: A4; margin: 18mm; }}
             * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: #1f2937; line-height: 1.6; background: #fff; padding: 40px; }}
-            @media print {{ body {{ padding: 20px; }} }}
-            .header {{ border-bottom: 3px solid #3b82f6; padding-bottom: 16px; margin-bottom: 32px; }}
-            h1 {{ font-size: 28px; font-weight: bold; color: #1f2937; margin-bottom: 8px; }}
-            .timestamp {{ font-size: 12px; color: #6b7280; }}
-            h2 {{ font-size: 18px; font-weight: 600; color: #1f2937; margin-top: 28px; margin-bottom: 12px; border-left: 4px solid #3b82f6; padding-left: 12px; }}
-            p {{ margin-bottom: 12px; font-size: 14px; }}
-            ul, ol {{ margin-left: 24px; margin-bottom: 12px; font-size: 14px; }}
-            li {{ margin-bottom: 6px; }}
-            .proposal-cover {{ page-break-after: always; min-height: 90vh; }}
-            .proposal-meta-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 24px 0; }}
-            .meta-card {{ border: 1px solid #dbe3ef; border-radius: 16px; padding: 16px; background: #f8fafc; }}
-            .proposal-section {{ page-break-after: always; min-height: 235mm; border: 1px solid #dbe3ef; border-radius: 20px; padding: 24px; margin-bottom: 0; }}
-            .section-heading {{ display: flex; gap: 16px; align-items: flex-start; margin-bottom: 18px; }}
-            .section-index {{ width: 44px; height: 44px; border-radius: 999px; background: #3b82f6; color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }}
-            .section-body {{ white-space: pre-wrap; font-size: 14px; }}
-            .section-note {{ margin-top: 18px; padding: 14px 16px; background: #eff6ff; border-left: 4px solid #3b82f6; border-radius: 10px; font-size: 13px; }}
+            body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: {theme['text']}; line-height: 1.75; background: {theme['background']}; padding: 22px; }}
+            @media print {{ body {{ padding: 12mm; }} }}
+
+            .header {{ border-bottom: 3px solid {theme['primary']}; padding-bottom: 14px; margin-bottom: 24px; }}
+            h1 {{ font-size: 30px; font-weight: 800; color: {theme['text']}; margin-bottom: 10px; }}
+            .timestamp {{ font-size: 12px; color: {theme['muted']}; margin-bottom: 12px; display: block; }}
+            h2 {{ font-size: 20px; font-weight: 700; color: {theme['primary']}; margin-top: 22px; margin-bottom: 12px; border-left: 4px solid {theme['secondary']}; padding-left: 10px; }}
+            p {{ margin-bottom: 14px; font-size: 15px; }}
+
+            ul, ol {{ margin-left: 24px; margin-bottom: 14px; font-size: 15px; }}
+            li {{ margin-bottom: 8px; }}
+
+            .proposal-cover {{ page-break-after: always; }}
+            .proposal-meta-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 22px 0; }}
+            .meta-card {{ border: 1px solid {theme['border']}; border-radius: 16px; padding: 18px; background: {theme['section_bg']}; min-height: 100px; }}
+            .meta-card strong {{ display: block; margin-bottom: 8px; font-size: 15px; }}
+
+            .proposal-section {{ page-break-inside: avoid; border: 1px solid {theme['border']}; border-radius: 18px; padding: 20px; margin-bottom: 20px; background: {theme['section_bg']}; }}
+            .section-heading {{ display: flex; gap: 14px; align-items: flex-start; margin-bottom: 18px; }}
+            .section-index {{ width: 46px; height: 46px; border-radius: 999px; background: {theme['secondary']}; color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; font-size: 15px; }}
+            .section-body {{ white-space: pre-wrap; font-size: 15px; line-height: 1.85; }}
+            .section-note {{ margin-top: 18px; padding: 16px 18px; background: {theme['background']}; border-left: 4px solid {theme['accent']}; border-radius: 10px; font-size: 14px; }}
+            .pdf-container {{ border: 1px solid {theme['border']}; border-radius: 16px; padding: 24px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.05); }}
         </style>
     </head>
     <body>
-        <div class="proposal-cover">
-            <div class="header">
-                <h1>{escape(proposal_title)}</h1>
-                <div class="timestamp">Generated: {timestamp}</div>
-            </div>
+        <div class="pdf-container">
+            <div class="proposal-cover">
+                <div class="header">
+                    <h1>{escape(proposal_title)}</h1>
+                    <div class="timestamp">Generated: {timestamp}</div>
+                </div>
             <div class="section"><h2>Proposal Overview</h2><p><strong>Vendor:</strong> {escape(vendor_name)}</p><p><strong>Contract:</strong> {escape(contract_title)}</p></div>
             <div class="proposal-meta-grid">
                 <div class="meta-card"><strong>Executive Summary</strong><p>{executive_summary or "This proposal is aligned to the uploaded source document and rendered with PDFShift."}</p></div>
@@ -194,6 +277,7 @@ def _render_proposal_html(vendor_response: Dict[str, Any], timestamp: str) -> st
         </div>
         <div class="section"><h2>Table of Contents</h2><p>This PDF is rendered directly from the uploaded proposal sections and is intended to keep the source structure intact while expanding the document for review and submission.</p><ol>{''.join(f'<li>{escape(label)}</li>' for label in section_labels.values())}</ol></div>
         {sections_html}
+        </div>
     </body>
     </html>
     """

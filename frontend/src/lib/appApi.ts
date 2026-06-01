@@ -10,7 +10,12 @@ export interface LocalJob<T = unknown> {
   updated_at: string;
 }
 
-const jobStore = new Map<string, LocalJob<any>>();
+declare global {
+  // eslint-disable-next-line no-var
+  var __local_job_store__: Map<string, LocalJob<any>> | undefined;
+}
+
+const jobStore: Map<string, LocalJob<any>> = globalThis.__local_job_store__ ?? (globalThis.__local_job_store__ = new Map());
 
 export function createLocalJob<T>(initial?: Partial<LocalJob<T>>): LocalJob<T> {
   const now = new Date().toISOString();
@@ -190,20 +195,21 @@ export function buildRfpAnalysis(text: string): RFPAnalysisLike {
 
 export function buildChatQuestion(sectionIndex: number): string {
   const questions = [
-    "What is your company name, primary contact, email, phone, address, and years of experience?",
-    "Briefly describe your company profile and the services you provide.",
-    "What is your understanding of the project requirements and success criteria?",
-    "What solution do you recommend, and why is it the right fit?",
-    "What deliverables will you provide and in what format?",
-    "What timeline or milestones should we expect?",
-    "What is the total price or pricing structure?",
-    "Who are the key team members and what are their roles?",
-    "What similar projects or relevant past experience should we highlight?",
-    "How will you manage risks and handle issues during delivery?",
-    "What support or maintenance will you provide after delivery?",
-    "Are there any charts, visuals, or diagrams that should be included?",
-    "Are there any terms, conditions, or assumptions we should note?",
-    "Which supporting documents or attachments should be included?",
+    "To complete the company overview, please provide your company name, main contact name and title, email address, phone number, company address, years of experience, the core services or industry focus, and one sentence on your strongest qualifications or certifications.",
+    "Please describe your company profile and the main services you offer.",
+    "Please explain your understanding of the project requirements and success criteria.",
+    "Please describe the proposed solution and why it is the right fit.",
+    "Please list the deliverables and their format.",
+    "Please share the timeline or key milestones.",
+    "Please state the total price or pricing structure.",
+    "Please list the key team members and their roles.",
+    "Please describe similar past projects or relevant experience.",
+    "Please explain how you will manage risks and handle issues.",
+    "Please describe the support or maintenance you will provide after delivery.",
+    "Please mention any charts, visuals, or diagrams to include.",
+    "Please list any terms, conditions, or assumptions to note.",
+    "Please name any supporting documents or attachments to include.",
+    "Please confirm this proposal is accurate, complete, and submitted in good faith.",
   ];
 
   return questions[Math.min(sectionIndex, questions.length - 1)];
@@ -211,7 +217,7 @@ export function buildChatQuestion(sectionIndex: number): string {
 
 export function buildConciseAssistantReply(sectionIndex: number): string {
   const prompt = buildChatQuestion(sectionIndex);
-  return `Got it. ${prompt}`;
+  return `Received. Next: ${prompt}`;
 }
 
 export function buildPriceFromText(text: string): string {

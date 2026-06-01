@@ -57,6 +57,12 @@ async def parse_rfp_with_ai(rfp_text: str, title: str = "", description: str = "
     
     prompt = f"""Analyze this RFP document and extract key information in JSON format.
 
+Be formal and well-formatted. If any extracted field is uncertain or the source
+text is ambiguous, include an `uncertain_fields` list with brief reasons and
+proposed follow-up questions to clarify. Detect obviously incorrect or
+contradictory information in the RFP (dates, budget formats, contact details)
+and surface them in `uncertain_fields` rather than guessing.
+
 Title: {title}
 Description: {description}
 
@@ -70,6 +76,7 @@ Extract and return JSON with these fields:
 - timeline_expectations: timeline or deadline info
 - submission_requirements: list of submission requirements
 - questions_for_vendor: suggested questions for vendors
+- uncertain_fields: list of objects {field: <name>, reason: <why uncertain>, question: <clarifying question>}
 
 Return only valid JSON, no other text."""
 
@@ -84,6 +91,10 @@ Return only valid JSON, no other text."""
                 json={
                     "model": RFP_PARSER_MODEL,
                     "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are a formal, precise RFP analyst. Flag uncertain or inconsistent information and ask for clarification instead of guessing. Return only JSON when requested."
+                        },
                         {
                             "role": "user",
                             "content": prompt
@@ -164,7 +175,7 @@ async def parse_uploaded_proposal(proposal_text: str) -> dict:
                 json={
                     "model": RFP_PARSER_MODEL,
                     "messages": [
-                        {"role": "system", "content": "You are a JSON-only parser. Respond with raw JSON only."},
+                        {"role": "system", "content": "You are a JSON-only parser. Respond with raw JSON only. Be formal and well-formatted. Detect inconsistent or implausible values and include an `uncertain_fields` list with reasons and clarifying questions instead of guessing."},
                         {"role": "user", "content": parse_prompt},
                     ],
                     "temperature": 0.2,
@@ -232,15 +243,23 @@ async def proposal_chat_ai(
     # Build system prompt
     system_prompt = f"""You are an expert proposal consultant helping {vendor_name} build a winning proposal.
 
+Tone: Formal, concise, direct. Use short sentences and only the required information.
+Keep responses extremely brief: one or two short sentences only, under 40 words.
+Do not use emojis, headers, lists, or casual language.
+
 RFP Context:
 {rfp_context}
 
-Current section being filled: Section {section_index + 1} - {section_name}
+Current section: Section {section_index + 1} - {section_name}
 
-Guide the user through building the proposal. Ask specific, actionable questions about the current section.
-If all sections are complete (14 sections), respond with PROPOSAL_READY in your response.
+Instructions:
+- If the user's information is incorrect or inconsistent, point out the exact issue and ask a concise correction request.
+- If the user's information is correct and sufficient, do not summarize it. Proceed directly to the next section or ask for the next required item.
+- Avoid unnecessary explanations and avoid repeating the user's input unless needed for clarity.
+- Ask only one focused question or provide one direct instruction.
+- When all sections are complete, include the literal marker `PROPOSAL_READY` in your response.
 
-Be professional, concise, and help them write winning proposals."""
+Respond with the next clear step for the proposal process."""
 
     # Convert chat messages to OpenRouter format
     chat_messages = [
@@ -253,6 +272,12 @@ Be professional, concise, and help them write winning proposals."""
 
     try:
         async with httpx.AsyncClient() as client:
+            # Prepend system prompt as the first message to ensure instruction delivery
+            all_messages = [
+                {"role": "system", "content": system_prompt},
+                *chat_messages,
+            ]
+
             response = await client.post(
                 f"{OPENROUTER_BASE_URL}/chat/completions",
                 headers={
@@ -261,8 +286,7 @@ Be professional, concise, and help them write winning proposals."""
                 },
                 json={
                     "model": CHAT_MODEL,
-                    "messages": chat_messages,
-                    "system": system_prompt,
+                    "messages": all_messages,
                     "temperature": 0.7,
                     "max_tokens": 500,
                 },
@@ -279,6 +303,13 @@ Be professional, concise, and help them write winning proposals."""
             
             data = response.json()
             reply = data["choices"][0]["message"]["content"]
+            
+            # Normalize and trim the reply to keep it concise
+            reply = reply.replace("\n", " ").replace("  ", " ").strip()
+            if reply:
+                sentences = [s.strip() for s in reply.split(".") if s.strip()]
+                if len(sentences) > 2:
+                    reply = ". ".join(sentences[:2]) + "."
             
             # Check if proposal is ready
             proposal_ready = "PROPOSAL_READY" in reply

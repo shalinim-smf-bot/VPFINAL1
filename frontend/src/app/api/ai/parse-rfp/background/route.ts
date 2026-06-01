@@ -86,7 +86,7 @@ export async function POST(req: NextRequest) {
       result,
     });
 
-    return NextResponse.json({ job_id: job.id });
+    return NextResponse.json({ job_id: job.id, result });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: 500 });

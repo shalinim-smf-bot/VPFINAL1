@@ -179,6 +179,7 @@ export default function ApplyPage() {
 
   /* ─── PDF Preview ─── */
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfDownloadUrl, setPdfDownloadUrl] = useState<string | null>(null);
   const [pdfPreviewGenerating, setPdfPreviewGenerating] = useState(false);
   const [pdfPreviewProgressPercent, setPdfPreviewProgressPercent] = useState(0);
   const [pdfPreviewProgressMessage, setPdfPreviewProgressMessage] = useState("Queued for PDF generation");
@@ -337,10 +338,13 @@ export default function ApplyPage() {
       const title = file.name.replace(/\.[^/.]+$/, "");
       setRfpTitle(title);
       
+      const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+      const rfpTextForRequest = isPdf && text.trim().length < 120 ? "" : text.trim();
+
       console.log("[Apply] Starting RFP analysis...");
       // Analyze the RFP
       const analysis = await parseRFP({
-        rfp_text: text,
+        rfp_text: rfpTextForRequest,
         contract_title: file.name,
         contract_description: "",
         contract_budget: "",
@@ -413,6 +417,7 @@ export default function ApplyPage() {
       setTotalPrice(proposal.total_price);
       setTimelineSummary(proposal.timeline_summary);
       setShowPdfOptions(true);
+      setStep("editor");
     } catch {
       alert("Failed to generate proposal. Please try again.");
     }
@@ -616,9 +621,17 @@ export default function ApplyPage() {
           if (!statusResp.ok) continue;
           const statusJson = await statusResp.json();
           const job = statusJson.job || statusJson;
-          if (job?.status === "completed" && job?.pdf_base64) {
-            pdfBase64 = job.pdf_base64;
-            break;
+          if (job?.status === "completed") {
+            setPdfDownloadUrl(job?.result?.download_url || null);
+            if (job?.pdf_base64) {
+              pdfBase64 = job.pdf_base64;
+              break;
+            }
+            if (job?.result?.download_url) {
+              const downloadUrl = job.result.download_url as string;
+              window.open(downloadUrl, "_blank");
+              return;
+            }
           }
           if (job?.status === "failed") throw new Error(job.error || "PDF job failed");
         }
@@ -652,23 +665,23 @@ export default function ApplyPage() {
         setPdfPreviewGenerating(true);
         setPdfPreviewProgressPercent(15);
         setPdfPreviewProgressMessage("Preparing PDFShift job");
-        // Queue server-side PDF generation via backend (PDFShift) for authoritative rendering
-        const backendUrl = (await import("@/lib/api")).apiUrl;
-        const resp = await fetch(backendUrl("/api/vendor/pdf/generate/background"), {
+        // Queue server-side PDF generation on the backend so PDFShift runs server-side
+        const resp = await fetch(apiUrl("/api/vendor/pdf/generate/background"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ vendorResponse: getPdfInput(), options: { template: selectedTemplate } }),
         });
         if (!resp.ok) throw new Error("Failed to queue PDF job");
         const data = await resp.json();
-        const jobId = data.job_id;
+        const jobId = data.job_id || data.job_id?.toString();
         if (!jobId) throw new Error("No job id returned from PDF queue");
 
-        // Poll for PDF job on backend
-        const pollUrl = backendUrl(`/api/vendor/pdf/generate/jobs/${jobId}`);
+        // Poll for PDF job on backend (PDFShift path)
+        const pollUrl = apiUrl(`/api/vendor/pdf/generate/jobs/${jobId}`);
         let attempts = 0;
         let pdfBase64: string | null = null;
-        while (attempts < 120 && !cancelled) {
+        const maxAttempts = 240;
+        while (attempts < maxAttempts && !cancelled) {
           await new Promise((r) => setTimeout(r, 1500));
           attempts++;
           try {
@@ -677,19 +690,23 @@ export default function ApplyPage() {
             const statusJson = await statusResp.json();
             const job = statusJson.job || statusJson;
             if (!job) continue;
-            if (job.progress?.step === "rendering HTML from vendor response") {
+            setPdfDownloadUrl(job?.result?.download_url || null);
+            // Map progress updates from either backend or frontend job shape
+            if (job.progress?.step === "rendering HTML from vendor response" || job.progress?.message === "Rendering HTML") {
               setPdfPreviewProgressPercent(35);
               setPdfPreviewProgressMessage("Rendering proposal HTML");
-            } else if (job.progress?.step === "calling PDFShift API") {
+            } else if (job.progress?.step === "calling PDFShift API" || job.progress?.message === "Calling PDFShift") {
               setPdfPreviewProgressPercent(75);
               setPdfPreviewProgressMessage("Calling PDFShift");
             } else if (job.status === "completed") {
               setPdfPreviewProgressPercent(100);
               setPdfPreviewProgressMessage("PDF ready");
             }
-            if (job.status === "completed" && job.pdf_base64) {
-              pdfBase64 = job.pdf_base64;
-              break;
+
+            // Frontend local job stores may include result.pdf_base64 or pdf_base64 directly
+            if (job.status === "completed") {
+              pdfBase64 = job.pdf_base64 || job.result?.pdf_base64 || job.result?.download_url || null;
+              if (pdfBase64) break;
             }
             if (job.status === "failed") throw new Error(job.error || "PDF job failed");
           } catch (e) {
@@ -697,7 +714,10 @@ export default function ApplyPage() {
           }
         }
 
-        if (!pdfBase64) throw new Error("PDF job did not complete in time");
+        if (!pdfBase64) {
+          console.error(`PDF job timeout after ${attempts} attempts of ${maxAttempts}`);
+          throw new Error(`PDF job did not complete in time (${attempts}/${maxAttempts} attempts)`);
+        }
         const binary = atob(pdfBase64);
         const len = binary.length;
         const bytes = new Uint8Array(len);
@@ -955,7 +975,7 @@ export default function ApplyPage() {
                 setProposalReady(false);
                 setShowPdfOptions(false);
                 setStep("chat_build");
-              }} className="group bg-[#EFECE3] border-2 border-[var(--divider)] hover:border-[var(--accent)] rounded-2xl p-8 text-left transition-all hover:shadow-lg">
+              }} className="group bg-[#EFECE3] border-2 border-[var(--divider)] hover:border-[var(--accent)] rounded-2xl p-8 text-left transition-all hover:shadow-lg sm:col-span-2 sm:max-w-xl sm:mx-auto">
                 <div className="w-14 h-14 bg-[var(--primary-light)] group-hover:bg-[var(--accent-light)] rounded-full flex items-center justify-center mb-5 transition-colors">
                   <svg className="w-7 h-7 text-[var(--primary)]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
                 </div>
@@ -967,18 +987,6 @@ export default function ApplyPage() {
                 </div>
               </button>
 
-              {/* Edit Existing */}
-              <button onClick={() => setStep("upload_edit")} className="group bg-[#EFECE3] border-2 border-[var(--divider)] hover:border-[var(--accent)] rounded-2xl p-8 text-left transition-all hover:shadow-lg">
-                <div className="w-14 h-14 bg-[var(--primary-light)] group-hover:bg-[var(--accent-light)] rounded-full flex items-center justify-center mb-5 transition-colors">
-                  <svg className="w-7 h-7 text-[var(--primary)]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" /></svg>
-                </div>
-                <h3 className="text-lg font-bold text-[var(--foreground)] mb-2">Edit Existing Proposal</h3>
-                <p className="text-sm text-[var(--muted)] leading-relaxed mb-4">Upload your existing proposal document. Our AI will parse it into sections, point out missing details, and help you refine each part before submitting.</p>
-                <div className="flex flex-wrap gap-2">
-                  <span className="bg-[var(--primary-light)] text-[var(--primary)] px-2.5 py-1 rounded-lg text-xs font-medium">Upload &amp; Parse</span>
-                  <span className="bg-[var(--primary-light)] text-[var(--primary)] px-2.5 py-1 rounded-lg text-xs font-medium">Section Editor</span>
-                </div>
-              </button>
             </div>
 
             <button onClick={() => setStep("rfp_upload")} className="flex items-center gap-1.5 text-sm text-[var(--muted)] hover:text-[var(--foreground)] transition-colors mx-auto">
@@ -1245,8 +1253,54 @@ export default function ApplyPage() {
               </button>
             </div>
 
+            <div className="rounded-3xl border border-[var(--divider)] bg-[var(--surface)] p-4">
+              <div className="flex items-center justify-between gap-4 mb-4">
+                <div>
+                  <p className="text-sm font-semibold text-[var(--foreground)]">Choose your PDF template</p>
+                  <p className="text-xs text-[var(--muted)]">Select the style you like and your preview will refresh automatically.</p>
+                </div>
+                <span className="text-[11px] uppercase tracking-wider text-[var(--muted)]">Current: {selectedTemplate}</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {TEMPLATE_OPTIONS_LIST.map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => setSelectedTemplate(option.key)}
+                    className={`text-left rounded-2xl border p-4 transition-all duration-200 ${selectedTemplate === option.key ? "border-[var(--primary)] bg-[var(--primary-light)] shadow-sm" : "border-[var(--divider)] bg-[var(--background)] hover:border-[var(--primary)]"}`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold text-[var(--foreground)]">{option.label}</p>
+                        <p className="text-xs text-[var(--muted)] mt-1">{option.desc}</p>
+                      </div>
+                      {selectedTemplate === option.key && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--primary)]">
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {pdfPreviewUrl ? (
-              <iframe src={pdfPreviewUrl} title="Proposal PDF preview" className="w-full h-96 border border-[var(--divider)] rounded-lg" />
+              <div className="space-y-4">
+                <iframe src={pdfPreviewUrl} title="Proposal PDF preview" className="w-full h-96 border border-[var(--divider)] rounded-lg" />
+                {pdfDownloadUrl ? (
+                  <div className="flex justify-end">
+                    <a
+                      href={pdfDownloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 bg-[var(--surface)] border border-[var(--divider)] text-[var(--foreground)] px-4 py-2 rounded-lg text-sm hover:bg-[var(--surface-hover)]"
+                    >
+                      Open full PDF
+                    </a>
+                  </div>
+                ) : null}
+              </div>
             ) : (
               <div className="card text-center py-12 space-y-4">
                 <p className="text-[var(--muted)]">Generating PDF preview...</p>
@@ -1262,13 +1316,10 @@ export default function ApplyPage() {
               </div>
             )}
 
-            <div className="flex justify-between">
+            <div className="flex justify-start">
               <button onClick={() => setStep("editor")} className="flex items-center gap-1.5 text-sm text-[var(--muted)] hover:text-[var(--foreground)]">
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
                 Back to Editor
-              </button>
-              <button onClick={handleSubmit} disabled={submitting} className="flex items-center gap-2 bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[#EFECE3] px-8 py-3 rounded-full text-sm font-semibold disabled:opacity-50">
-                {submitting ? <>Submitting...</> : <>Submit Proposal</>}
               </button>
             </div>
           </div>

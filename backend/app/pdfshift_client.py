@@ -49,7 +49,7 @@ def convert_html_to_pdf(html_string: str, options: Optional[Dict[str, Any]] = No
     }
     
     headers = {
-        "Authorization": f"Bearer {api_key}",
+        "X-API-Key": api_key,
         "Content-Type": "application/json",
     }
     

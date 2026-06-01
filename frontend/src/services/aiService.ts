@@ -552,6 +552,11 @@ export async function parseRFP(
 
   const startData = await startRes.json();
   const jobId = startData.job_id as string | undefined;
+  const initialResult = startData.result as RFPAnalysis | undefined;
+
+  if (initialResult) {
+    return initialResult;
+  }
 
   if (!jobId) {
     throw new Error("RFP parse job id not returned");
